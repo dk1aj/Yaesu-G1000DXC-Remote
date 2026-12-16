@@ -1,0 +1,81 @@
+YAESU G-1000DXC REMOTE
+STEP-BY-STEP – VS CODE / PLATFORMIO
+Version 0.1.1 | 07.12.2026
+Phase 01: Projektanlage
+=================================================
+
+HISTORISCHER STAND: Die Schritte unten beschreiben die Projektanlage.
+Phase 01 und 02 sind inzwischen abgenommen (siehe STATUS.md).
+Für heutige Bedien- und Prüfverfahren gilt RUNBOOK.md. Die letzte
+Zeile beschreibt den damaligen Stand der dort genannten Testfirmware.
+
+HISTORISCHER STAND: Die Schritte unten beschreiben die Projektanlage.
+Phase 01 und 02 sind inzwischen abgenommen (siehe STATUS.md).
+Für heutige Bedien- und Prüfverfahren gilt RUNBOOK.md. Die letzte
+Zeile beschreibt den damaligen Stand der dort genannten Testfirmware.
+
+Voraussetzung: Windows 11, ESP32-WROOM-32, USB-Datenkabel.
+VS-Code-Menünamen sind auf Englisch angegeben.
+Yaesu und MOSFETs bleiben getrennt.
+
+STEP 01 – VS Code öffnen
+Visual Studio Code starten.
+
+STEP 02 – PlatformIO überprüfen
+Ctrl + Shift + X drücken, nach PlatformIO IDE suchen.
+Falls nicht installiert: Install anklicken.
+
+STEP 03 – PlatformIO Home öffnen
+Links auf das PlatformIO-Symbol klicken.
+PIO Home > Open > New Project auswählen.
+
+STEP 04 – Projekt anlegen
+Name: Yaesu-G1000DXC-Remote
+Board: Espressif ESP32 Dev Module
+Framework: Arduino
+Optional: Use default location abwählen und C:\Projects wählen.
+Finish anklicken und Initialisierung abschließen lassen.
+
+STEP 05 – platformio.ini einrichten
+[env:esp32dev]
+platform = espressif32
+board = esp32dev
+framework = arduino
+monitor_speed = 115200
+upload_speed = 115200
+
+Ctrl + S drücken.
+
+STEP 06 – Dokumentation ablegen
+Plan.md und step-by-step.txt neben platformio.ini ablegen.
+Die automatisch erzeugte src/main.cpp unverändert lassen.
+Keine Rotor-Firmware erstellen oder hochladen.
+
+STEP 07 – ESP32 anschließen
+USB-Datenkabel anschließen.
+Windows Device Manager > Ports (COM & LPT) öffnen.
+COM-Port notieren: __________
+
+STEP 08 – Separater ESP32-Grundtest
+Ein separates PlatformIO-Projekt namens ESP32-Hardware-Test
+mit demselben Board und Framework anlegen. Die Einstellungen
+von STEP 05 übernehmen. Den Inhalt der separat bereitgestellten
+Datei ESP32-Hardware-Test.cpp nach src/main.cpp dieses Testprojekts
+kopieren. Nicht in das Yaesu-Projekt kopieren.
+Ctrl + Shift + P > PlatformIO: Build
+Ctrl + Shift + P > PlatformIO: Upload
+Ctrl + Shift + P > PlatformIO: Monitor
+Baudrate 115200. Bei Bedarf EN/RESET kurz drücken.
+Erwartet: Chipdaten, RAM-Test, WLAN-Scan und fortlaufender Heartbeat.
+WLAN-Netze können je nach Umgebung fehlen. Ein Scan ohne Treffer
+ist allein kein Nachweis eines Defekts. Kein WLAN-Passwort nötig.
+
+CHECKLISTE
+[ ] Yaesu-Projekt angelegt
+[ ] platformio.ini eingerichtet
+[ ] Dokumentation abgelegt
+[ ] COM-Port erkannt
+[ ] Separater ESP32-Grundtest erfolgreich
+
+STOPP: Erst danach mit Phase 03 gemäß Plan.md fortfahren.
+Die Testfirmware ist nicht auf dem vorhandenen Board erprobt.
