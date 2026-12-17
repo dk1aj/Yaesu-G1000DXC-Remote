@@ -26,7 +26,9 @@ The ADS1115 uses address 0x48, a 100 kHz I2C bus, a plus or minus 6.144 V range,
 ## Local setup
 
 1. Copy `include/credential.example.h` to `include/credential.h` and enter the local Wi-Fi settings. The credential file is excluded from Git.
-2. Set `kKnobIPv4` in `include/azimuth_control.h` to the authorized Radio Live Knob address in the local copy. The published value is a placeholder.
+2. Set `KNOB_IPV4` in the ignored `include/credential.h` to the authorized Radio Live Knob IPv4 value. The published template contains a placeholder.
 3. Build with `pio run -e esp32dev`.
+
+The original PlatformIO project is the Git working tree on `main`. Commit and push reviewed source and templates from this project; `include/credential.h`, logs, backups, and local reports are ignored. The retained `github-publication/` copy is a local fallback and is also ignored.
 
 The published source contains no local credentials or private endpoint address. The local installation has been reported working by the operator. The interpolation reference is provisional; its accuracy and the electrical connections have not been independently verified in this repository. Brownout investigation is deferred, and the ESP32 brownout detector remains enabled.

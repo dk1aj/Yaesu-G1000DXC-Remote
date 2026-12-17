@@ -21,6 +21,9 @@ id_ed25519*
 logs/
 backups/
 github-publication/
+/include/README
+/lib/README
+/test/README
 *.zip
 *.7z
 *.tar

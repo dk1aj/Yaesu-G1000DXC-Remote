@@ -1,11 +1,12 @@
 #pragma once
 
 #include "virtual_rotor.h"
+#include "credential.h"
 #include <stddef.h>
 
 namespace azimuth_control {
 constexpr uint32_t kWsValidityMs = 35000;
-constexpr uint32_t kKnobIPv4 = 0u;  // Configure authorized source locally before use.
+constexpr uint32_t kKnobIPv4 = KNOB_IPV4;
 constexpr uint16_t kKnobPort = 12001;
 
 enum class Command { Rejected, Stop, Park, GoWs, GoKnob };
