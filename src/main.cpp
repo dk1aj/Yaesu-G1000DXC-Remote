@@ -4,6 +4,7 @@
 #include "ads1115_i2c.h"
 #include "hardware_pins.h"
 #include "manual_motor_control.h"
+#include "position_calibration.h"
 #include "pstrotator.h"
 #include "rotctld.h"
 #include "udp_receiver.h"
@@ -23,9 +24,11 @@ void setup() {
   Serial.println("YAESU G-1000DXC REMOTE");
   Serial.println("WS UDP MONITOR");
   Serial.println("========================================");
-  Serial.println("Rotor Control          : ENABLED (manual Hamlib M/S)");
-  Serial.println("Automatic Positioning  : BLOCKED (A0 qualification pending; limit 160 s)");
-  Serial.println("Brownout Investigation: DEFERRED");
+  Serial.println("Rotor Control          : CONFIGURED (valid position required)");
+  Serial.printf("Automatic Positioning  : %s (valid position required; limit 160 s)\n",
+                position_calibration::kInputQualified ? "CONFIGURED" : "UNAVAILABLE");
+  Serial.println("Electrical compatibility and analog protection: OPERATOR_CONFIRMATION CHECK");
+  Serial.println("Brownout Investigation: CLOSED / MONITORING (cause unconfirmed)");
   Serial.println("Brownout Detector     : ENABLED");
   ads1115_i2c::begin();
   wlan::begin();

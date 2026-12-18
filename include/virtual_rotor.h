@@ -8,7 +8,7 @@ constexpr int kMax = 450000;
 constexpr int kTurn = 360000;
 constexpr uint32_t kSimulationMaxMovementMs = kMax / kSpeed;
 constexpr uint32_t kAutomaticMovementTimeoutMs = 160000;
-constexpr int kTargetToleranceMillidegrees = 2000;
+constexpr int kTargetToleranceMillidegrees = 2500;
 
 enum class State { IDLE, TARGET_READY, MOVING_CW, MOVING_CCW, PARKING, STOPPED, FAULT };
 enum class PositionSource { SIMULATED, MEASURED, INVALID };
@@ -56,6 +56,8 @@ struct Rotor {
   bool reversalInterlock = false;
   bool movementTimingActive = false;
   bool measuredFresh = false;
+  bool rawLowerLimit = false;
+  bool rawUpperLimit = false;
   uint32_t measuredAt = 0;
   uint32_t measuredMaxAgeMs = 0;
 
@@ -66,11 +68,17 @@ struct Rotor {
   constexpr Rotor(int initialActual, int initialTarget, uint32_t initialUpdatedAt)
       : actual(initialActual), target(initialTarget), updatedAt(initialUpdatedAt) {}
 
-  bool positionValid(uint32_t now) const {
+  constexpr bool positionValid(uint32_t now) const {
     return source == PositionSource::SIMULATED
                ? valid(actual)
                : source == PositionSource::MEASURED && measuredFresh && measuredMaxAgeMs != 0 &&
                      now - measuredAt <= measuredMaxAgeMs && valid(actual);
+  }
+
+  constexpr bool directionAllowed(Direction direction, uint32_t now) const {
+    return !faultLatched && positionValid(now) &&
+           (direction == Direction::CW ? actual < kMax && !rawUpperLimit :
+            direction == Direction::CCW && actual > 0 && !rawLowerLimit);
   }
 
   void failSafe() {
@@ -172,7 +180,11 @@ struct Rotor {
                            state == State::PARKING;
     if (nowMoving && source == PositionSource::MEASURED) {
       movementElapsedMs = now - movementStartedAt;
-      if (absoluteDifference(target, actual) <= kTargetToleranceMillidegrees) {
+      const bool reachedStop = (lastDirection == Direction::CCW && rawLowerLimit &&
+                                target <= kTargetToleranceMillidegrees) ||
+                               (lastDirection == Direction::CW && rawUpperLimit &&
+                                kMax - target <= kTargetToleranceMillidegrees);
+      if (reachedStop || absoluteDifference(target, actual) <= kTargetToleranceMillidegrees) {
         state = State::STOPPED;
         parkRequested = false;
         movementTimingActive = false;

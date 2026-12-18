@@ -71,16 +71,21 @@ extern "C" int check() {
   if (send(rotor, park, 40004, pc) != Command::Rejected || rotor.target != 0 ||
       send(rotor, park, 40005, knob, port+1) != Command::Rejected || rotor.target != 0)
     return 13;
-  rotor.update(41001);
+  rotor.update(40005);
+  if (rotor.state != virtual_rotor::State::TARGET_READY || rotor.actual != 9000) return 24;
+  rotor.update(41005);
   if (rotor.actual != 0 || rotor.target != 0) return 14;
-  if (send(rotor, park, 41002) != Command::Park || rotor.actual != 0 || rotor.target != 0)
+  if (send(rotor, park, 41006) != Command::Park || rotor.actual != 0 || rotor.target != 0)
     return 15;
-  if (send(rotor, park, 41003) != Command::Park || rotor.target != 0) return 16;
+  if (send(rotor, park, 41007) != Command::Park || rotor.target != 0) return 16;
   rotor.update(42000);
   if (rotor.actual != 0) return 17;
-  if (send(rotor, go, 42001) != Command::GoWs || rotor.target != 180000) return 18;
+  if (!receiveStatus(42000, '1') || send(rotor, go, 42001) != Command::GoWs ||
+      rotor.target != 180000) return 18;
+  rotor.update(42001);
+  if (rotor.state != virtual_rotor::State::TARGET_READY || rotor.actual != 0) return 25;
   rotor.update(43001);
-  if (rotor.actual != 9009 || send(rotor, park, 43002) != Command::Park ||
+  if (rotor.actual != 9000 || send(rotor, park, 43002) != Command::Park ||
       rotor.target != 0) return 19;
   if (send(rotor, stop, 43003, pc) != Command::Stop || rotor.target != rotor.actual) return 20;
   virtual_rotor::Rotor overlapRotor{360000, 360000, 0};

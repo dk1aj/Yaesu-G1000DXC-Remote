@@ -11,15 +11,53 @@ using virtual_rotor::State;
 
 static_assert(ads1115_i2c::acknowledged(0), "I2C ACK is detected");
 static_assert(!ads1115_i2c::acknowledged(2), "I2C NACK is absent");
+static_assert(!position_calibration::feedbackQualified(239), "raw 239 is below the lower boundary");
+static_assert(position_calibration::feedbackQualified(240), "raw 240 qualifies the lower endpoint");
+static_assert(position_calibration::feedbackQualified(304), "raw 304 remains qualified at reference");
 
 int main() {
   static_assert(position_calibration::kReferenceCount == 16,
                 "all operator reference points are required");
   int calibrated = -1;
-  if (!position_calibration::voltageToMillidegrees(0.057f, calibrated) || calibrated != 0 ||
-      !position_calibration::voltageToMillidegrees(0.192f, calibrated) || calibrated != 15000 ||
-      !position_calibration::voltageToMillidegrees(4.540f, calibrated) || calibrated != 450000 ||
-      position_calibration::voltageToMillidegrees(4.541f, calibrated)) return 24;
+  if (position_calibration::voltageToMillidegrees(ads1115_i2c::rawToVolts(239), 239, calibrated) ||
+      !position_calibration::voltageToMillidegrees(ads1115_i2c::rawToVolts(240), 240, calibrated) || calibrated != 0 ||
+      !position_calibration::voltageToMillidegrees(ads1115_i2c::rawToVolts(241), 241, calibrated) || calibrated != 0 ||
+      !position_calibration::voltageToMillidegrees(ads1115_i2c::rawToVolts(304), 304, calibrated) || calibrated != 0 ||
+      !position_calibration::voltageToMillidegrees(0.192f, 1024, calibrated) || calibrated != 15000 ||
+      !position_calibration::voltageToMillidegrees(4.548f, 24256, calibrated) || calibrated != 450000 ||
+      !position_calibration::voltageToMillidegrees(4.551f, 24272, calibrated) || calibrated != 450000 ||
+      position_calibration::voltageToMillidegrees(4.552f, 24277, calibrated)) return 24;
+
+  if (position_calibration::voltageToMillidegrees(-0.001f, 0, calibrated) ||
+      !position_calibration::voltageToMillidegrees(0.060f, 320, calibrated) ||
+      calibrated <= 0 || !position_calibration::feedbackQualified(320) ||
+      !position_calibration::voltageToMillidegrees(4.5f, 24000, calibrated) ||
+      calibrated < 440000) return 35;
+
+  Rotor ambiguousLower{PositionSource::INVALID};
+  if (ambiguousLower.setMeasuredPosition(0, 0, 1000, true, true,
+                                         position_calibration::feedbackQualified(239), true) ||
+      ambiguousLower.positionValid(0) || ambiguousLower.go(90000, 0)) return 36;
+  Rotor confirmedLower{PositionSource::INVALID};
+  if (!confirmedLower.setMeasuredPosition(0, 0, 1000, true, true,
+                                          position_calibration::feedbackQualified(240), true) ||
+      !confirmedLower.positionValid(0) ||
+      confirmedLower.directionAllowed(Direction::CCW, 0) ||
+      !confirmedLower.directionAllowed(Direction::CW, 0) ||
+      !confirmedLower.park(0)) return 37;
+  confirmedLower.update(0);
+  if (confirmedLower.state != State::STOPPED || !confirmedLower.go(90000, 0)) return 38;
+  confirmedLower.update(0);
+  if (confirmedLower.state != State::MOVING_CW) return 39;
+  confirmedLower.stopAt(0);
+  if (confirmedLower.state != State::STOPPED) return 40;
+  Rotor staleLower{PositionSource::INVALID};
+  if (!staleLower.setMeasuredPosition(0, 0, 1, true, true, true, true) ||
+      staleLower.positionValid(2) || staleLower.go(90000, 2)) return 41;
+  Rotor upperEndstop{PositionSource::INVALID};
+  if (!upperEndstop.setMeasuredPosition(450000, 0, 1000, true, true, true, true) ||
+      upperEndstop.directionAllowed(Direction::CW, 0) ||
+      !upperEndstop.directionAllowed(Direction::CCW, 0)) return 42;
 
   Rotor startup;
   if (startup.state != State::IDLE || startup.target != startup.actual || startup.faultLatched)
@@ -60,6 +98,9 @@ int main() {
   if (limits.go(virtual_rotor::kMax + 1, 0) || !limits.go(0, 0)) return 14;
   limits.update(0);
   limits.update(60000);
+  if (limits.actual != virtual_rotor::kTurn || !limits.park(60000)) return 43;
+  limits.update(60000);
+  limits.update(120000);
   if (limits.actual != 0 || !virtual_rotor::valid(limits.actual)) return 15;
 
   Rotor position;
@@ -92,6 +133,24 @@ int main() {
 
   if (measured.setMeasuredPosition(200002, 113, 100, false, true, true, true) ||
       measured.source != PositionSource::INVALID || measured.go(210000, 0)) return 19;
+
+  const int targets[] = {90000, 180000, 270000};
+  const int deltas[] = {2499, 2500, 2501};
+  const int sides[] = {-1, 1};
+  for (int target : targets) {
+    for (int delta : deltas) {
+      for (int side : sides) {
+        Rotor tolerance{PositionSource::MEASURED};
+        if (!tolerance.setMeasuredPosition(target + side * delta, 0, 1000,
+                                           true, true, true, true) ||
+            !tolerance.go(target, 0)) return 32;
+        tolerance.update(0);
+        if ((delta <= 2500 && tolerance.state != State::STOPPED) ||
+            (delta > 2500 && tolerance.state !=
+                 (side < 0 ? State::MOVING_CW : State::MOVING_CCW))) return 33;
+      }
+    }
+  }
 
   Rotor lostPosition;
   if (!lostPosition.go(9000, 0)) return 20;

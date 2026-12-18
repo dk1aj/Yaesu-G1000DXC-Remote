@@ -104,7 +104,7 @@ void startError(const IPAddress& ip, const char* step, int error) {
       error != lastStartError) {
     queueLog("ROTCTLD Server: START FAILED (%s, errno %d)\n"
              "ROTCTLD IP Address: %u.%u.%u.%u\n"
-             "ROTCTLD TCP Port: %u\nROTCTLD Rotor: ENABLED (manual M/S)\n",
+             "ROTCTLD TCP Port: %u\nROTCTLD Rotor: CONFIGURED (valid position required)\n",
              step, error, ip[0], ip[1], ip[2], ip[3], kPort);
   }
   lastStartStep = step;
@@ -143,7 +143,7 @@ void startServer(const IPAddress& ip) {
   lastStartStep = nullptr;
   queueLog("ROTCTLD Server: RUNNING\nROTCTLD IP Address: %u.%u.%u.%u\n"
            "ROTCTLD TCP Port: %u\nROTCTLD Client: NOT CONNECTED\n"
-           "ROTCTLD Rotor: ENABLED (manual M/S)\n",
+           "ROTCTLD Rotor: CONFIGURED (valid position required)\n",
            ip[0], ip[1], ip[2], ip[3], kPort);
 }
 
@@ -221,7 +221,7 @@ const char* moveCommand(const char* arguments, unsigned long now) {
   }
   const auto manualDirection = direction == 16 ? manual_motor_control::Direction::CW
                                                 : manual_motor_control::Direction::CCW;
-  return manual_motor_control::request(manualDirection, now, pstrotator::faulted())
+  return pstrotator::requestManual(manualDirection, now)
              ? kSuccess
              : kNotAvailable;
 }

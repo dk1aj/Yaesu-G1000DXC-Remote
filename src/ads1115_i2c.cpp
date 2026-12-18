@@ -2,28 +2,24 @@
 
 #include <Arduino.h>
 #include <Wire.h>
+#include "position_filter.h"
 
 namespace {
 constexpr uint8_t kConversionRegister = 0x00;
 constexpr uint8_t kConfigRegister = 0x01;
 constexpr unsigned long kConversionReadyMs = 8;
 constexpr unsigned long kConversionTimeoutMs = 50;
+constexpr unsigned long kRetryIntervalMs = 1000;
 constexpr unsigned long kReportIntervalMs = 1000;
-constexpr unsigned long kMaximumSampleAgeMs = ads1115_i2c::kMaximumSampleAgeMs;
-
 enum class ConversionState { Idle, Waiting, Invalid };
-struct Reading {
-  int16_t raw = 0;
-  float volts = 0.0f;
-  bool valid = false;
-  unsigned long sampledAt = 0;
-};
+ads1115_i2c::PositionFilter filter;
 ConversionState state = ConversionState::Idle;
 bool adcDetected;
 bool i2cReady;
 unsigned long conversionStartedAt;
 unsigned long lastReportAt;
-Reading reading;
+unsigned long lastPollAt;
+bool outOfRange;
 const char* invalidReason = "NO CONVERSION";
 
 bool writeRegister(uint8_t reg, uint16_t value) {
@@ -34,9 +30,9 @@ bool writeRegister(uint8_t reg, uint16_t value) {
   return ads1115_i2c::acknowledged(Wire.endTransmission(true));
 }
 
-bool readConversion(int16_t& value) {
+bool readRegister(uint8_t reg, uint16_t& value) {
   Wire.beginTransmission(hardware_pins::kAds1115Address);
-  Wire.write(kConversionRegister);
+  Wire.write(reg);
   if (!ads1115_i2c::acknowledged(Wire.endTransmission(false))) {
     return false;
   }
@@ -46,60 +42,54 @@ bool readConversion(int16_t& value) {
   }
   const uint16_t high = static_cast<uint8_t>(Wire.read());
   const uint16_t low = static_cast<uint8_t>(Wire.read());
-  value = static_cast<int16_t>((high << 8) | low);
+  value = (high << 8) | low;
   return true;
 }
 
-bool startConversion(unsigned long now) {
+void invalidate(const char* reason) {
+  filter.clear();
+  outOfRange = false;
+  invalidReason = reason;
+  state = ConversionState::Invalid;
+}
+
+void startConversion(unsigned long now) {
+  conversionStartedAt = now;
   if (!i2cReady) {
-    reading.valid = false;
-    invalidReason = "I2C INIT FAILED";
-    state = ConversionState::Invalid;
-    return false;
+    i2cReady = Wire.begin(hardware_pins::kI2cSda, hardware_pins::kI2cScl,
+                          hardware_pins::kI2cClockHz);
   }
-  if (!adcDetected) {
-    reading.valid = false;
-    invalidReason = "DEVICE NOT DETECTED";
-    state = ConversionState::Invalid;
-    return false;
+  if (!i2cReady) {
+    invalidate("I2C INIT FAILED");
+    return;
   }
   if (!writeRegister(kConfigRegister, ads1115_i2c::kConversionConfig)) {
-    reading.valid = false;
-    invalidReason = "I2C WRITE FAILED";
-    state = ConversionState::Invalid;
-    return false;
+    adcDetected = false;
+    invalidate("I2C WRITE FAILED");
+    return;
   }
-  conversionStartedAt = now;
+  adcDetected = true;
+  lastPollAt = now;
   state = ConversionState::Waiting;
-  return true;
 }
 
 void printDiagnostics() {
-  Serial.println("========================================");
-  Serial.println("ADS1115 : 0x48");
-  Serial.println("Channel : A0 (single-ended)");
+  const auto& reading = filter.reading();
+  if (Serial.availableForWrite() < 192) return;
+  if (reading.count || outOfRange) Serial.printf("ADC Raw : %d\n", reading.raw);
+  else Serial.printf("ADC Raw : UNAVAILABLE (%s)\n", invalidReason);
+  Serial.printf("Filter  : %u/10 %s\n", static_cast<unsigned>(reading.count),
+                reading.valid ? "READY" : "NOT READY");
   if (reading.valid) {
-    Serial.printf("ADC Raw : %d\n", reading.raw);
-    Serial.printf("ADC Volt: %.4f V\n", reading.volts);
-    Serial.println("ADC Data: VALID (conversion read)");
-  } else {
-    Serial.println("ADC Raw : UNAVAILABLE");
-    Serial.println("ADC Volt: UNAVAILABLE");
-    Serial.printf("ADC Data: INVALID (%s)\n", invalidReason);
+    Serial.printf("Median  : %.1f counts\nFiltered: %.6f V\n", reading.median, reading.volts);
+  } else if (outOfRange) {
+    Serial.println("ADC Data: OUT OF RANGE");
   }
-  Serial.println("Position: see measured position controller report");
-  Serial.println("CAL     : PROVISIONAL (16-point operator reference; accuracy unverified)");
-  Serial.println("Rotor Authorization : ENABLED");
-  Serial.println("Technical Readiness : BLOCKED (output stages not commissioned)");
-  Serial.println("Rotor Control       : ENABLED (manual Hamlib M/S)");
-  Serial.println("Automatic Position  : BLOCKED (A0 qualification pending; 160 s limit)");
-  Serial.println("Brownout Investigation: DEFERRED");
-  Serial.println("Brownout Detector   : ENABLED");
-  Serial.println("========================================");
 }
 }
 
 void ads1115_i2c::begin() {
+  filter.clear();
   Wire.setTimeOut(50);
   if (!Wire.begin(hardware_pins::kI2cSda, hardware_pins::kI2cScl,
                   hardware_pins::kI2cClockHz)) {
@@ -120,40 +110,41 @@ void ads1115_i2c::begin() {
   if (adcDetected) {
     startConversion(millis());
   } else {
-    state = ConversionState::Invalid;
-    invalidReason = "DEVICE NOT DETECTED";
+    invalidate("DEVICE NOT DETECTED");
   }
 }
 
 void ads1115_i2c::update(unsigned long now) {
+  filter.expire(now);
+
+  const unsigned long elapsed = now - conversionStartedAt;
   if (state == ConversionState::Waiting) {
-    const unsigned long elapsed = now - conversionStartedAt;
     if (elapsed >= kConversionTimeoutMs) {
-      reading.valid = false;
-      state = ConversionState::Invalid;
-      invalidReason = "CONVERSION TIMEOUT";
-    } else if (elapsed >= kConversionReadyMs) {
-      int16_t raw = 0;
-      if (readConversion(raw)) {
-        reading.raw = raw;
-        reading.volts = rawToVolts(raw);
-        reading.valid = true;
-        reading.sampledAt = now;
-        state = ConversionState::Idle;
-      } else {
-        reading.valid = false;
-        state = ConversionState::Invalid;
-        invalidReason = "I2C READ FAILED";
+      invalidate("CONVERSION TIMEOUT");
+    } else if (elapsed >= kConversionReadyMs && now != lastPollAt) {
+      lastPollAt = now;
+      uint16_t config, data;
+      if (!readRegister(kConfigRegister, config)) {
+        invalidate("I2C CONFIG READ FAILED");
+      } else if ((config & 0x7fff) != (kConversionConfig & 0x7fff)) {
+        invalidate("INVALID CONFIG");
+      } else if (config & 0x8000) {
+        if (!readRegister(kConversionRegister, data)) {
+          invalidate("I2C READ FAILED");
+        } else {
+          invalidReason = "STALE";
+          outOfRange = !filter.push(static_cast<int16_t>(data), now);
+          state = outOfRange ? ConversionState::Invalid : ConversionState::Idle;
+        }
       }
     }
+  } else if (elapsed >= (state == ConversionState::Invalid ? kRetryIntervalMs : kSampleIntervalMs)) {
+    startConversion(now);
   }
 
   if (now - lastReportAt >= kReportIntervalMs) {
     lastReportAt = now;
     printDiagnostics();
-    if (state != ConversionState::Waiting) {
-      startConversion(now);
-    }
   }
 }
 
@@ -162,11 +153,6 @@ bool ads1115_i2c::detected() {
 }
 
 ads1115_i2c::Measurement ads1115_i2c::measurement(unsigned long now) {
-  Measurement result;
-  result.raw = reading.raw;
-  result.volts = reading.volts;
-  result.sampledAt = reading.sampledAt;
-  result.valid = reading.valid && now - reading.sampledAt <= kMaximumSampleAgeMs;
-  return result;
+  filter.expire(now);
+  return filter.reading();
 }
-

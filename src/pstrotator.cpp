@@ -23,8 +23,7 @@ constexpr unsigned long kStatusIntervalMs = 1000;
 // One unfragmented IPv4 datagram on a 1500-byte MTU, excluding IP and UDP headers.
 constexpr size_t kCapacity = 1500 - 20 - 8;
 constexpr char kFooter[] = "\r\n========================================\r\n"
-                           "Rotor Control    : ENABLED (measured position required)\r\n"
-                           "Automatic Positioning: BLOCKED (A0 qualification pending)\r\n"
+                           "Movement requires valid measured position\r\n"
                            "========================================\r\n";
 
 int listener = -1;
@@ -49,8 +48,11 @@ void updatePosition(unsigned long now) {
   const ads1115_i2c::Measurement sample = ads1115_i2c::measurement(now);
   int angle = 0;
   const bool calibrated = sample.valid &&
-                          position_calibration::voltageToMillidegrees(sample.volts, angle);
-  const bool qualified = calibrated && position_calibration::kInputQualified;
+                          position_calibration::voltageToMillidegrees(sample.volts, sample.median, angle);
+  const bool qualified = calibrated && position_calibration::feedbackQualified(sample.raw);
+  // Keep the latest unfiltered endstop veto independent of the median.
+  rotor.rawLowerLimit = sample.raw <= position_calibration::kLowerEndpointReferenceRaw;
+  rotor.rawUpperLimit = ads1115_i2c::rawToVolts(sample.raw) >= position_calibration::kUpperReferenceVolts;
   rotor.setMeasuredPosition(angle, sample.sampledAt, ads1115_i2c::kMaximumSampleAgeMs,
                             sample.valid, sample.valid, qualified, calibrated);
 }
@@ -61,9 +63,19 @@ void updateAutomaticOutput(unsigned long now) {
     return;
   }
   if (rotor.state == virtual_rotor::State::MOVING_CW) {
+    if (!rotor.directionAllowed(virtual_rotor::Direction::CW, now)) {
+      rotor.failSafe();
+      manual_motor_control::stop(now);
+      return;
+    }
     manual_motor_control::requestAutomatic(manual_motor_control::Direction::CW, now, false);
   } else if (rotor.state == virtual_rotor::State::MOVING_CCW ||
              rotor.state == virtual_rotor::State::PARKING) {
+    if (!rotor.directionAllowed(virtual_rotor::Direction::CCW, now)) {
+      rotor.failSafe();
+      manual_motor_control::stop(now);
+      return;
+    }
     manual_motor_control::requestAutomatic(manual_motor_control::Direction::CCW, now, false);
   } else {
     manual_motor_control::stopAutomatic(now);
@@ -73,7 +85,6 @@ void updateAutomaticOutput(unsigned long now) {
 void printPositionStatus(unsigned long now) {
   if (now - lastStatusAt < kStatusIntervalMs) return;
   lastStatusAt = now;
-  const ads1115_i2c::Measurement sample = ads1115_i2c::measurement(now);
   const bool valid = rotor.positionValid(now);
   const long deviation = valid ? static_cast<long>(rotor.target) - rotor.actual : 0;
   const unsigned long elapsed = manual_motor_control::elapsedMs(now);
@@ -82,8 +93,6 @@ void printPositionStatus(unsigned long now) {
                                   : manual_motor_control::kMaximumMoveMs;
   Serial.println("========================================");
   Serial.printf("Target azimuth : %.3f deg\n", rotor.target / 1000.0f);
-  if (sample.valid) Serial.printf("ADC voltage    : %.4f V\n", sample.volts);
-  else Serial.println("ADC voltage    : INVALID");
   if (valid) Serial.printf("Actual azimuth : %.3f deg\n", rotor.actual / 1000.0f);
   else Serial.println("Actual azimuth : INVALID");
   if (valid) Serial.printf("Deviation      : %+.3f deg\n", deviation / 1000.0f);
@@ -91,10 +100,14 @@ void printPositionStatus(unsigned long now) {
   Serial.printf("Direction      : %s\n", directionName());
   Serial.printf("Movement time  : %lu / %lu ms (%s)\n", elapsed, limit,
                 manual_motor_control::lastMovementAutomatic() ? "AUTOMATIC" : "MANUAL");
-  Serial.printf("Rotor Control  : %s\n", rotor.faultLatched ? "FAULT" : "ENABLED");
-  Serial.printf("Position       : %s; calibration PROVISIONAL\n",
-                valid ? "MEASURED VALID" : "INVALID (A0 qualification pending)");
-  Serial.println("Technical Readiness: BLOCKED pending electrical commissioning");
+  Serial.printf("Rotor Control  : %s\n",
+                rotor.faultLatched ? "FAULT" : valid ? "AVAILABLE" : "UNAVAILABLE (position)");
+  Serial.printf("Position       : %s; calibration ACCEPTED\n",
+                valid ? "MEASURED VALID" : "INVALID");
+  Serial.printf("Automatic Positioning: %s\n",
+                valid && !rotor.faultLatched && position_calibration::kInputQualified
+                    ? "AVAILABLE" : "UNAVAILABLE (position or fault)");
+  Serial.println("Electrical compatibility and analog protection: OPERATOR_CONFIRMATION CHECK");
   Serial.println("========================================");
 }
 
@@ -102,7 +115,8 @@ bool matches(const char* command, size_t length) {
   return std::strlen(command) == length && std::memcmp(payload, command, length) == 0;
 }
 
-int replyPosition(sockaddr_in destination) {
+int replyPosition(sockaddr_in destination, unsigned long now) {
+  if (!rotor.positionValid(now)) return EINVAL;
   destination.sin_port = htons(kReplyPort);
   const int tenths = (rotor.actual + 50) / 100;
   char reply[16];
@@ -141,8 +155,7 @@ void startListener(unsigned long now) {
       "PSTROTATOR UDP LISTENER\r\n"
       "========================================\r\n"
       "Listening port : %u\r\nStatus         : %s\r\n"
-      "Rotor Control  : ENABLED (measured position required)\r\n"
-      "Automatic Positioning: BLOCKED (A0 qualification pending)\r\n"
+      "Movement requires valid measured position\r\n"
       "========================================\r\n", kPort, status);
   Serial.write(reinterpret_cast<const uint8_t*>(report), size);
 }
@@ -181,6 +194,10 @@ void receivePacket(unsigned long now) {
   }
 
   const IPAddress ip(source.sin_addr.s_addr);
+  const uint32_t sourceIPv4 = ntohl(source.sin_addr.s_addr);
+  const uint16_t sourcePort = ntohs(source.sin_port);
+  const char* commandSource = sourceIPv4 == azimuth_control::kKnobIPv4 &&
+                                      sourcePort == azimuth_control::kKnobPort ? "KNOB" : "OTHER";
   char warning[96] = {};
   if (truncated) {
     std::snprintf(warning, sizeof(warning),
@@ -216,15 +233,23 @@ void receivePacket(unsigned long now) {
   const char* command = nullptr;
   const char* targetSource = nullptr;
   const char* tx = "NOT REQUESTED";
+  azimuth_control::Diagnostics diagnostics{};
   int error = 0;
   if (!truncated) {
     if (matches("<PST>AZ?</PST>", captured)) {
       command = "AZ?";
-      error = replyPosition(source);
-      tx = error == 0 ? "OK" : "FAILED";
+      if (rotor.positionValid(now)) {
+        error = replyPosition(source, now);
+        tx = error == 0 ? "OK" : "FAILED";
+      } else {
+        const auto sample = ads1115_i2c::measurement(now);
+        tx = sample.count && !sample.valid
+                 ? "NOT SENT (FILTER FILLING)"
+                 : "NOT SENT (POSITION INVALID)";
+      }
     } else {
-      const auto action = azimuth_control::apply(payload, captured, ntohl(source.sin_addr.s_addr),
-                                                 ntohs(source.sin_port), now, rotor);
+      const auto action = azimuth_control::apply(payload, captured, sourceIPv4, sourcePort,
+                                                 now, rotor, &diagnostics);
       if (action == azimuth_control::Command::Stop) {
         manual_motor_control::stop(now);
         command = "STOP";
@@ -238,23 +263,78 @@ void receivePacket(unsigned long now) {
     }
   }
   if (command != nullptr) {
+    char actualText[32] = "INVALID";
+    char requestedText[32] = "NOT REQUESTED";
+    char txError[24] = {};
+    if (error != 0) std::snprintf(txError, sizeof(txError), " (errno %d)", error);
+    if (rotor.positionValid(now)) {
+      std::snprintf(actualText, sizeof(actualText), "%.3f deg", rotor.actual / 1000.0);
+    }
+    if (diagnostics.requestedTarget >= 0) {
+      std::snprintf(requestedText, sizeof(requestedText), "%.3f deg",
+                    diagnostics.requestedTarget / 1000.0);
+    }
     pending += std::snprintf(report + pending, sizeof(report) - pending,
-                             "\r\nCommand          : %s%s%s"
+                             "\r\nCommand          : %s"
+                             "\r\nCommand source   : %s"
+                             "\r\nRequested target : %s"
+                             "\r\nWS target        : %s%s%s"
                              "\r\nPosition source  : %s"
-                             "\r\nActual azimuth   : %.3f deg"
+                             "\r\nPosition valid   : %s"
+                             "\r\nActual azimuth   : %s"
                              "\r\nTarget azimuth   : %.3f deg"
                              "\r\nDirection        : %s"
-                             "\r\nUDP TX           : %s (errno %d)",
-                             command, targetSource ? "\r\nTarget source    : " : "",
+                             "\r\nAuthorization    : %s"
+                             "\r\nMovement         : %s"
+                             "\r\nUDP TX           : %s%s",
+                             command, commandSource, requestedText,
+                             diagnostics.wsTargetChecked
+                                 ? (diagnostics.wsTargetValid ? "VALID" : "NONE") : "NOT USED",
+                             targetSource ? "\r\nTarget source    : " : "",
                              targetSource ? targetSource : "",
-                             rotor.source == virtual_rotor::PositionSource::MEASURED ? "MEASURED" : "INVALID",
-                             rotor.actual / 1000.0, rotor.target / 1000.0, directionName(),
-                             tx, error);
+                             rotor.positionValid(now) ? "MEASURED" : "INVALID",
+                             rotor.positionValid(now) ? "YES" : "NO",
+                             actualText, rotor.target / 1000.0, directionName(),
+                             std::strcmp(command, "GO") == 0 ||
+                             std::strcmp(command, "PARK") == 0 ? "ACCEPTED" : "NOT REQUIRED",
+                             std::strcmp(command, "AZ?") == 0 ? "NOT REQUESTED" :
+                             std::strcmp(command, "STOP") == 0 ? "STOPPED" : "AUTHORIZED",
+                             tx, txError);
   } else if (!truncated) {
-    constexpr char rejected[] = "\r\nCommand          : REJECTED";
-    if (pending + sizeof(rejected) - 1 + sizeof(kFooter) - 1 <= sizeof(report)) {
-      std::memcpy(report + pending, rejected, sizeof(rejected) - 1);
-      pending += sizeof(rejected) - 1;
+    char requestedText[32] = "INVALID OR UNAVAILABLE";
+    char actualText[32] = "INVALID";
+    if (diagnostics.requestedTarget >= 0) {
+      std::snprintf(requestedText, sizeof(requestedText), "%.3f deg",
+                    diagnostics.requestedTarget / 1000.0);
+    }
+    if (rotor.positionValid(now)) {
+      std::snprintf(actualText, sizeof(actualText), "%.3f deg", rotor.actual / 1000.0);
+    }
+    const size_t room = sizeof(report) - pending - (sizeof(kFooter) - 1);
+    if (room > 1) {
+      const int written = std::snprintf(report + pending, room,
+                                        "\r\nCommand          : REJECTED"
+                                        "\r\nCommand source   : %s"
+                                        "\r\nReason           : %s"
+                                        "\r\nRequested target : %s"
+                                        "\r\nWS target        : %s"
+                                        "\r\nPosition source  : %s"
+                                        "\r\nPosition valid   : %s"
+                                        "\r\nActual azimuth   : %s"
+                                        "\r\nAuthorization    : %s"
+                                        "\r\nMovement         : REJECTED",
+                                        commandSource,
+                                        diagnostics.rejectionReason ? diagnostics.rejectionReason
+                                                                    : "TRUNCATED OR INVALID COMMAND",
+                                        requestedText,
+                                        diagnostics.wsTargetChecked
+                                            ? (diagnostics.wsTargetValid ? "VALID" : "NONE")
+                                            : "NOT CHECKED",
+                                        rotor.positionValid(now) ? "MEASURED" : "INVALID",
+                                        rotor.positionValid(now) ? "YES" : "NO",
+                                        actualText,
+                                        std::strcmp(commandSource, "KNOB") == 0 ? "ACCEPTED" : "REJECTED");
+      if (written > 0) pending += static_cast<size_t>(written) < room ? written : room - 1;
     }
   }
   std::memcpy(report + pending, kFooter, sizeof(kFooter) - 1);
@@ -272,6 +352,17 @@ bool pstrotator::faulted() {
   return rotor.faultLatched;
 }
 
+bool pstrotator::requestManual(manual_motor_control::Direction direction, unsigned long now) {
+  updatePosition(now);
+  if (isMoving()) return false;
+  const auto rotorDirection = direction == manual_motor_control::Direction::CW
+                                  ? virtual_rotor::Direction::CW
+                                  : virtual_rotor::Direction::CCW;
+  if (direction == manual_motor_control::Direction::NONE ||
+      !rotor.directionAllowed(rotorDirection, now)) return false;
+  return manual_motor_control::request(direction, now, false);
+}
+
 void pstrotator::stop(unsigned long now) {
   rotor.stopAt(now);
   manual_motor_control::stop(now);
@@ -280,6 +371,16 @@ void pstrotator::stop(unsigned long now) {
 void pstrotator::update(unsigned long now) {
   updatePosition(now);
   rotor.update(now);
+  if (!manual_motor_control::automatic()) {
+    const auto direction = manual_motor_control::direction();
+    const auto rotorDirection = direction == manual_motor_control::Direction::CW
+                                    ? virtual_rotor::Direction::CW
+                                    : virtual_rotor::Direction::CCW;
+    if (direction != manual_motor_control::Direction::NONE &&
+        !rotor.directionAllowed(rotorDirection, now)) {
+      manual_motor_control::stop(now);
+    }
+  }
   updateAutomaticOutput(now);
   printPositionStatus(now);
   const IPAddress ip = WiFi.status() == WL_CONNECTED ? WiFi.localIP() : IPAddress{};

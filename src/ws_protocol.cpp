@@ -73,8 +73,7 @@ constexpr size_t kBodyCapacity = ws_protocol::kPacketCapacity + 320;
 constexpr size_t kFrameOverhead = 512;
 constexpr size_t kUartReserve = 128;
 constexpr char kFooter[] = "----------------------------------------\r\n"
-                           "Rotor Control : ENABLED (manual via Hamlib M/S)\r\n"
-                           "Automatic Positioning: BLOCKED (A0 qualification pending)\r\n"
+                           "Movement requires valid measured position\r\n"
                            "========================================\r\n";
 
 struct Report {

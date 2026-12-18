@@ -2,6 +2,13 @@ YAESU G-1000DXC REMOTE
 STEP-BY-STEP - VS CODE / PLATFORMIO
 Version 0.1.1 | 07 December 2026
 
+
+CURRENT PROJECT NOTE - ORDER #046
+After manual installation, observe COM14 at 115200 baud with the rotor stationary. Wait for Filter 10/10 READY. Compare ADC Raw, Median, Filtered voltage and Actual azimuth. Ten readings of raw 240 should produce 0.045000 V and 0.000 degrees. Verify the Knob receives AZ. Failed conversions and stale feedback clear the ring and inhibit motion until ten fresh samples arrive. STOP and raw endstop checks remain active. See RUNBOOK.md before any authorized movement checks.
+
+CURRENT PROJECT NOTE - LOWER ENDPOINT CORRECTION
+The operator-confirmed 0-degree measurement is ADC raw 240 / 0.0450 V. The firmware source now accepts raw 240 through raw 304 as 0 degrees and rejects lower raw values. After an explicitly requested upload, verify serial position validity and an AZ? reply before controlled movement checks. At zero, verify CCW remains blocked and CW is permitted only under normal safeguards. This change has not been uploaded or physically verified.
+
 HISTORICAL PROJECT SETUP
 
 These steps describe the original project setup and basic ESP32 test. They are not current rotor operating instructions.
@@ -37,3 +44,15 @@ STEP 08 - Run the separate basic ESP32 test
 The original setup used a separate ESP32-Hardware-Test PlatformIO project with the same board and framework. Its basic test covered USB communication, chip data, RAM, Wi-Fi scanning, and a heartbeat. A Wi-Fi scan with no visible networks alone does not establish a hardware fault. This separate test project is not part of this repository.
 
 The basic setup procedure above is historical. Follow the current firmware configuration and safety requirements before using physical rotor outputs.
+
+CURRENT PROJECT NOTE - ORDER #038
+The operator accepted the existing 16-point calibration for operational use. The Yaesu controller has 5 degree scale divisions. The 4.548 V reference and upper-only 0.0031 V tolerance at mechanical 450 degrees remain in place. Direct PARK from 450 to 0 degrees was confirmed by the operator. Absolute angular accuracy has not been independently verified. See SPEC.md, RUNBOOK.md, STATUS.md, and docs/test-protocol.md for current operation and evidence.
+
+CURRENT PROJECT NOTE - ORDER #042
+The ignored local Knob IPv4 value already matches the observed Knob source; do not change it for this fault. In ORDER #042, the installed firmware rejected a measured 0.0450 V for position qualification; that voltage is electrically plausible under the later REQ-ADC-VALID-RANGE-01 requirement. Verify that the Knob sends from UDP port 12001. Resolve feedback integrity separately from electrical plausibility before requesting upload and controlled movement-test approval. WSJT-X and GridTracker are optional; a fresh WS target takes priority for GO and expires after 35 seconds. The source uses a 2.5 degree automatic target tolerance. The ORDER #042 image was not uploaded in that order. Do not send live movement commands as part of this documentation order.
+
+CURRENT PROJECT NOTE - ORDER #043
+Voltage from 0.0000 to 0.0570 V may indicate mechanical zero. Below the first 0.0570 V reference, the current hardware cannot distinguish the true endstop from failed position feedback, so firmware does not send an AZ reply or permit movement. An independent lower-endstop input is proposed for a separately approved hardware phase. The ORDER #043 firmware has not been uploaded. Keep motor commands disabled until position integrity can be established.
+
+CURRENT PROJECT NOTE - ORDER #045
+Every successfully measured voltage from 0.0000 through 4.5000 V is electrically valid and plausible by operator requirement REQ-ADC-VALID-RANGE-01. The accepted upper extension reaches 4.5511 V. Calibration points convert voltage to angle; they are not electrical rejection thresholds. The current firmware still blocks position qualification below 0.0570 V because feedback integrity cannot be established from voltage alone. Do not describe a low reading as electrically out of range or as proof of sensor health. ORDER #045 changes documentation only.

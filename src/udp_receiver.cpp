@@ -25,7 +25,9 @@ void closeSocket() {
 }
 
 ws_protocol::Message udp_receiver::update(unsigned long now) {
-  azimuth_control::expireWsTarget(now);
+  if (azimuth_control::expireWsTarget(now)) {
+    Serial.println("WS target: EXPIRED; Knob target available for next GO");
+  }
   const IPAddress address = WiFi.localIP();
   const bool online = WiFi.status() == WL_CONNECTED && address != IPAddress(0, 0, 0, 0);
 

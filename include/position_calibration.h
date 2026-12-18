@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 
 namespace position_calibration {
 struct Point {
@@ -14,19 +15,37 @@ constexpr Point kReference[] = {
     {1.859f, 180000},  {2.159f, 210000}, {2.460f, 240000},
     {2.761f, 270000},  {3.062f, 300000}, {3.360f, 330000},
     {3.650f, 360000},  {3.930f, 390000}, {4.230f, 420000},
-    {4.540f, 450000},
+    {4.548f, 450000},
 };
 constexpr std::size_t kReferenceCount = sizeof(kReference) / sizeof(kReference[0]);
-constexpr float kEndpointToleranceVolts = 0.0005f;  // Half of the reference table's 1 mV precision.
+constexpr float kNominalMinimumVoltage = 0.0f;
+// The operator-confirmed 0-degree measurement is ADC raw 240 (0.0450 V).
+// The first calibration reference, 0.0570 V, is ADC raw 304.
+constexpr int16_t kLowerEndpointMinimumRaw = 240;
+constexpr int16_t kLowerEndpointReferenceRaw = 304;
+// The measured mechanical stop spans 4.5480 to 4.5510 V. Allow one small
+// rounding margin above that observation, only at the upper endpoint.
+constexpr float kUpperEndpointToleranceVolts = 0.0031f;
+constexpr float kUpperReferenceVolts = kReference[kReferenceCount - 1].volts;
+constexpr float kUpperLimitVolts = kUpperReferenceVolts + kUpperEndpointToleranceVolts;
 // Operator-authorized control flag; it does not certify electrical readiness.
 constexpr bool kInputQualified = true;
 
-inline bool voltageToMillidegrees(float volts, int& millidegrees) {
-  if (volts < kReference[0].volts - kEndpointToleranceVolts ||
-      volts > kReference[kReferenceCount - 1].volts + kEndpointToleranceVolts) {
+constexpr bool lowerEndpointQualified(int16_t raw) {
+  return raw >= kLowerEndpointMinimumRaw && raw <= kLowerEndpointReferenceRaw;
+}
+
+constexpr bool feedbackQualified(int16_t raw) {
+  return kInputQualified && (raw >= kLowerEndpointReferenceRaw || lowerEndpointQualified(raw));
+}
+
+inline bool voltageToMillidegrees(float volts, float raw, int& millidegrees) {
+  if (raw < kLowerEndpointMinimumRaw) return false;
+  if (volts < kNominalMinimumVoltage ||
+      volts > kUpperLimitVolts) {
     return false;
   }
-  if (volts <= kReference[0].volts) {
+  if (raw <= kLowerEndpointReferenceRaw) {
     millidegrees = kReference[0].millidegrees;
     return true;
   }

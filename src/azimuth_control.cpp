@@ -38,15 +38,19 @@ void azimuth_control::invalidateWsTarget() {
   wsTarget = -1;
 }
 
-void azimuth_control::expireWsTarget(uint32_t now) {
-  if (now - wsReceivedAt >= kWsValidityMs) {
+bool azimuth_control::expireWsTarget(uint32_t now) {
+  if (wsTarget >= 0 && now - wsReceivedAt >= kWsValidityMs) {
     invalidateWsTarget();
+    return true;
   }
+  return false;
 }
 
 azimuth_control::Command azimuth_control::apply(const uint8_t* payload, size_t length,
                                                uint32_t sourceIPv4, uint16_t sourcePort,
-                                               uint32_t now, virtual_rotor::Rotor& rotor) {
+                                               uint32_t now, virtual_rotor::Rotor& rotor,
+                                               Diagnostics* diagnostics) {
+  if (diagnostics) *diagnostics = {};
   constexpr char stop[] = "<PST><STOP>1</STOP></PST>";
   if (length == sizeof(stop) - 1 && std::memcmp(payload, stop, length) == 0) {
     rotor.stopAt(now);
@@ -55,17 +59,33 @@ azimuth_control::Command azimuth_control::apply(const uint8_t* payload, size_t l
   constexpr char park[] = "<PST><PARK>1</PARK></PST>";
   if (length == sizeof(park) - 1 && std::memcmp(payload, park, length) == 0) {
     if (sourceIPv4 != kKnobIPv4 || sourcePort != kKnobPort) {
+      if (diagnostics) diagnostics->rejectionReason = "UNAUTHORIZED SOURCE";
       return Command::Rejected;
     }
-    return rotor.park(now) ? Command::Park : Command::Rejected;
+    if (diagnostics) diagnostics->requestedTarget = 0;
+    if (!rotor.park(now)) {
+      if (diagnostics) diagnostics->rejectionReason = "INVALID POSITION OR FAULT";
+      return Command::Rejected;
+    }
+    return Command::Park;
   }
   int knobTarget;
-  if (sourceIPv4 != kKnobIPv4 || sourcePort != kKnobPort ||
-      !readTarget(payload, length, knobTarget)) {
+  if (sourceIPv4 != kKnobIPv4 || sourcePort != kKnobPort) {
+    if (diagnostics) diagnostics->rejectionReason = "UNAUTHORIZED SOURCE";
+    return Command::Rejected;
+  }
+  if (!readTarget(payload, length, knobTarget)) {
+    if (diagnostics) diagnostics->rejectionReason = "INVALID COMMAND OR TARGET";
     return Command::Rejected;
   }
   expireWsTarget(now);
+  if (diagnostics) {
+    diagnostics->requestedTarget = knobTarget;
+    diagnostics->wsTargetChecked = true;
+    diagnostics->wsTargetValid = wsTarget >= 0;
+  }
   if (!rotor.go(wsTarget >= 0 ? wsTarget : knobTarget, now)) {
+    if (diagnostics) diagnostics->rejectionReason = "INVALID POSITION OR FAULT";
     return Command::Rejected;
   }
   return wsTarget >= 0 ? Command::GoWs : Command::GoKnob;

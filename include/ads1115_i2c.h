@@ -7,6 +7,8 @@
 namespace ads1115_i2c {
 struct Measurement {
   int16_t raw = 0;
+  float median = 0;
+  uint8_t count = 0;
   float volts = 0.0f;
   unsigned long sampledAt = 0;
   bool valid = false;
@@ -14,8 +16,9 @@ struct Measurement {
 
 constexpr bool acknowledged(uint8_t status) { return status == 0; }
 constexpr uint16_t kConversionConfig = 0xC183;  // A0, +/-6.144 V, single-shot, 128 SPS.
-constexpr unsigned long kMaximumSampleAgeMs = 1050;
-constexpr float rawToVolts(int16_t raw) {
+constexpr unsigned long kSampleIntervalMs = 20;
+constexpr unsigned long kMaximumSampleAgeMs = 100;
+constexpr float rawToVolts(float raw) {
   return static_cast<float>(raw) * 6.144f / 32768.0f;
 }
 static_assert(kConversionConfig == 0xC183, "ADS1115 conversion configuration changed");
