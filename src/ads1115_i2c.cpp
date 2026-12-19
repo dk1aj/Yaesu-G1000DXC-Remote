@@ -81,6 +81,7 @@ void printDiagnostics() {
   Serial.printf("Filter  : %u/10 %s\n", static_cast<unsigned>(reading.count),
                 reading.valid ? "READY" : "NOT READY");
   if (reading.valid) {
+    Serial.printf("ADC Voltage         : %.4f V\n", ads1115_i2c::rawToVolts(reading.raw));
     Serial.printf("Median  : %.1f counts\nFiltered: %.6f V\n", reading.median, reading.volts);
   } else if (outOfRange) {
     Serial.println("ADC Data: OUT OF RANGE");

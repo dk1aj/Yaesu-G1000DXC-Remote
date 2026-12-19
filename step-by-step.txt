@@ -1,58 +1,64 @@
 YAESU G-1000DXC REMOTE
-STEP-BY-STEP - VS CODE / PLATFORMIO
-Version 0.1.1 | 07 December 2026
+STABLE RELEASE SETUP AND OPERATION
 
+OPERATOR ACCEPTANCE
+Continuous feedback while stationary, Knob ACTUAL display, GO after PARK,
+precise PARK, mechanical/geographic separation and PARK graphical evaluation
+are operator-accepted. Private measurement logs and project reports are not
+part of this public guide. Prior accepted tests are not repeated for release.
 
-CURRENT PROJECT NOTE - ORDER #046
-After manual installation, observe COM14 at 115200 baud with the rotor stationary. Wait for Filter 10/10 READY. Compare ADC Raw, Median, Filtered voltage and Actual azimuth. Ten readings of raw 240 should produce 0.045000 V and 0.000 degrees. Verify the Knob receives AZ. Failed conversions and stale feedback clear the ring and inhibit motion until ten fresh samples arrive. STOP and raw endstop checks remain active. See RUNBOOK.md before any authorized movement checks.
+1. Open the project in VS Code with PlatformIO and the Arduino framework.
+   Use the existing esp32dev configuration and hardware mapping.
 
-CURRENT PROJECT NOTE - LOWER ENDPOINT CORRECTION
-The operator-confirmed 0-degree measurement is ADC raw 240 / 0.0450 V. The firmware source now accepts raw 240 through raw 304 as 0 degrees and rejects lower raw values. After an explicitly requested upload, verify serial position validity and an AZ? reply before controlled movement checks. At zero, verify CCW remains blocked and CW is permitted only under normal safeguards. This change has not been uploaded or physically verified.
+2. Copy include/credential.example.h to ignored include/credential.h.
+   Enter the installation's Wi-Fi credentials and authorized KNOB_IPV4 value.
+   Never commit the resulting credential file or personal configuration.
 
-HISTORICAL PROJECT SETUP
+3. Build when required using: pio run -e esp32dev
+   A successful build establishes compilation, not electrical compatibility.
 
-These steps describe the original project setup and basic ESP32 test. They are not current rotor operating instructions.
+4. The operator installs firmware manually when authorized. Preserve the
+   configured upload/monitor settings and verify flash integrity and startup.
+   No automatic upload or rotor movement is part of stable-release publication.
 
-Requirements: Windows 11, ESP32-WROOM-32, and a USB data cable.
-Keep the Yaesu controller and MOSFET output stages disconnected during the basic ESP32 test.
+5. Observe serial diagnostics. Wait for Filter 10/10 READY after startup or
+   recovery. Ten fresh conversions are required; identical codes refresh time.
+   Missing, failed or stale feedback remains invalid; freshness is 100 ms.
 
-STEP 01 - Open Visual Studio Code
-Start Visual Studio Code.
+6. Mechanical Azimuth is 0-450 degrees and is used for motor control and PARK.
+   Geographic Azimuth is mechanical modulo 360. Thus mechanical 360, 390 and
+   450 degrees report geographic 0, 30 and 90 degrees respectively.
 
-STEP 02 - Check PlatformIO
-Press Ctrl + Shift + X, search for PlatformIO IDE, and install it if needed.
+7. ADS1115 raw 240-304 maps to calibrated mechanical zero; lower codes remain
+   unqualified. Keep the existing 16-point calibration and accepted upper
+   4.5480 V reference with the upper-only 0.0031 V allowance. Do not replace
+   measured feedback with the approximate nominal voltage range.
 
-STEP 03 - Open PlatformIO Home
-Select the PlatformIO icon, then PIO Home > Open > New Project.
+8. GO retains a +/-2.5 degree tolerance. PARK requests mechanical zero with
+   zero target tolerance and a CCW approach. Independent raw endpoint limits,
+   STOP, invalid/stale data, timeout and fault handling always take priority.
+   Do not hold the motor against an endstop or override a protective stop.
+   An early PARK stop retains the real measured position; no reverse correction
+   or artificial zero is applied. Outputs and normal movement indication stop.
 
-STEP 04 - Create the project
-Name: Yaesu-G1000DXC-Remote
-Board: Espressif ESP32 Dev Module
-Framework: Arduino
-Choose a local project directory and finish initialization.
+9. A subsequent explicit GO is accepted under the existing authorization,
+   WS priority and five-second direction-reversal pause. WS traffic alone does
+   not start movement. WSJT-X is optional for manual Knob GO, PARK, STOP and AZ?.
 
-STEP 05 - Configure platformio.ini
-Use the esp32dev environment with the Arduino framework and a serial rate of 115200 baud. The current platformio.ini in this repository contains the project settings.
+10. UDP 12000/12001 retains the established AZ:d.d<CR> position response.
+    Exact geographic zero is AZ:0.0<CR>. The temporary ORDER #049 workaround
+    is removed. Repeated valid AZ? requests receive individual replies even
+    while stationary or while diagnostic output is deferred. Missing or stale
+    data produces no reply. A valid position never clears a latched motor fault.
 
-STEP 06 - Add project files
-Place the source files, headers, and documentation in the project directory. Keep local credentials outside Git.
+PUBLICATION HYGIENE
+Publish reviewed source, tests, this guide, README and placeholder templates.
+Keep credentials, private addresses, personal configuration, private documents,
+serial/measurement logs, backups and build artifacts excluded. Preserve the
+existing .gitignore. Do not force-add confidential files.
 
-STEP 07 - Connect the ESP32
-Connect the USB data cable. In Windows Device Manager, find the USB serial port and note its COM number.
-
-STEP 08 - Run the separate basic ESP32 test
-The original setup used a separate ESP32-Hardware-Test PlatformIO project with the same board and framework. Its basic test covered USB communication, chip data, RAM, Wi-Fi scanning, and a heartbeat. A Wi-Fi scan with no visible networks alone does not establish a hardware fault. This separate test project is not part of this repository.
-
-The basic setup procedure above is historical. Follow the current firmware configuration and safety requirements before using physical rotor outputs.
-
-CURRENT PROJECT NOTE - ORDER #038
-The operator accepted the existing 16-point calibration for operational use. The Yaesu controller has 5 degree scale divisions. The 4.548 V reference and upper-only 0.0031 V tolerance at mechanical 450 degrees remain in place. Direct PARK from 450 to 0 degrees was confirmed by the operator. Absolute angular accuracy has not been independently verified. See SPEC.md, RUNBOOK.md, STATUS.md, and docs/test-protocol.md for current operation and evidence.
-
-CURRENT PROJECT NOTE - ORDER #042
-The ignored local Knob IPv4 value already matches the observed Knob source; do not change it for this fault. In ORDER #042, the installed firmware rejected a measured 0.0450 V for position qualification; that voltage is electrically plausible under the later REQ-ADC-VALID-RANGE-01 requirement. Verify that the Knob sends from UDP port 12001. Resolve feedback integrity separately from electrical plausibility before requesting upload and controlled movement-test approval. WSJT-X and GridTracker are optional; a fresh WS target takes priority for GO and expires after 35 seconds. The source uses a 2.5 degree automatic target tolerance. The ORDER #042 image was not uploaded in that order. Do not send live movement commands as part of this documentation order.
-
-CURRENT PROJECT NOTE - ORDER #043
-Voltage from 0.0000 to 0.0570 V may indicate mechanical zero. Below the first 0.0570 V reference, the current hardware cannot distinguish the true endstop from failed position feedback, so firmware does not send an AZ reply or permit movement. An independent lower-endstop input is proposed for a separately approved hardware phase. The ORDER #043 firmware has not been uploaded. Keep motor commands disabled until position integrity can be established.
-
-CURRENT PROJECT NOTE - ORDER #045
-Every successfully measured voltage from 0.0000 through 4.5000 V is electrically valid and plausible by operator requirement REQ-ADC-VALID-RANGE-01. The accepted upper extension reaches 4.5511 V. Calibration points convert voltage to angle; they are not electrical rejection thresholds. The current firmware still blocks position qualification below 0.0570 V because feedback integrity cannot be established from voltage alone. Do not describe a low reading as electrically out of range or as proof of sensor health. ORDER #045 changes documentation only.
+HARDWARE SAFETY
+Preserve the documented GPIO assignments, external gate pulldowns, directional
+interlock, 160-second automatic movement timeout and enabled brownout detector.
+The calibration is operationally accepted; independent absolute angular accuracy
+and electrical compatibility are separate from functional operator acceptance.

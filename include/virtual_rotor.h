@@ -146,11 +146,13 @@ struct Rotor {
       updatedAt = now;
       return;
     }
+    // PARK requires calibrated mechanical zero; all independent safety stops remain active.
+    const int targetTolerance = parkRequested ? 0 : kTargetToleranceMillidegrees;
     if (state == State::TARGET_READY) {
       if (!positionValid(now) || !valid(target)) {
         failSafe();
       } else if (source == PositionSource::MEASURED &&
-                 absoluteDifference(target, actual) <= kTargetToleranceMillidegrees) {
+                 absoluteDifference(target, actual) <= targetTolerance) {
         if (movementTimingActive) movementElapsedMs = now - movementStartedAt;
         state = State::STOPPED;
         parkRequested = false;
@@ -184,7 +186,7 @@ struct Rotor {
                                 target <= kTargetToleranceMillidegrees) ||
                                (lastDirection == Direction::CW && rawUpperLimit &&
                                 kMax - target <= kTargetToleranceMillidegrees);
-      if (reachedStop || absoluteDifference(target, actual) <= kTargetToleranceMillidegrees) {
+      if (reachedStop || absoluteDifference(target, actual) <= targetTolerance) {
         state = State::STOPPED;
         parkRequested = false;
         movementTimingActive = false;

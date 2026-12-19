@@ -39,7 +39,14 @@ constexpr bool feedbackQualified(int16_t raw) {
   return kInputQualified && (raw >= kLowerEndpointReferenceRaw || lowerEndpointQualified(raw));
 }
 
+static_assert(!feedbackQualified(239) && lowerEndpointQualified(240) &&
+                  lowerEndpointQualified(241) && lowerEndpointQualified(304) &&
+                  !lowerEndpointQualified(305),
+              "Operator-confirmed lower endpoint must use inclusive ADC count boundaries");
+
 inline bool voltageToMillidegrees(float volts, float raw, int& millidegrees) {
+  // Compare ADC counts directly to avoid voltage-threshold rounding.
+  // Keep half-count medians intact for interpolation above raw 304.
   if (raw < kLowerEndpointMinimumRaw) return false;
   if (volts < kNominalMinimumVoltage ||
       volts > kUpperLimitVolts) {

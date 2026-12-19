@@ -26,6 +26,7 @@ class PositionFilter {
       return false;
     }
     sample.raw = raw;
+    // Every successful conversion advances freshness, including identical codes.
     sample.sampledAt = now;
     ring[next] = raw;
     next = (next + 1) % kWindow;

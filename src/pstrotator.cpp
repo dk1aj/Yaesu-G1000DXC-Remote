@@ -35,6 +35,18 @@ char report[2 * kCapacity + 512];
 size_t pending = 0;
 virtual_rotor::Rotor rotor{virtual_rotor::PositionSource::INVALID};
 unsigned long lastStatusAt = 0;
+// Current ADC feedback stays observable even when motor control has latched a fault.
+int measuredAzimuth = -1;  // Mechanical millidegrees; -1 means unavailable.
+unsigned long positionSampledAt = 0;
+
+bool feedbackValid(unsigned long now) {
+  return virtual_rotor::valid(measuredAzimuth) &&
+         now - positionSampledAt <= ads1115_i2c::kMaximumSampleAgeMs;
+}
+
+int geographicAzimuth() {
+  return measuredAzimuth % virtual_rotor::kTurn;  // Call only with valid feedback.
+}
 
 const char* directionName() {
   switch (manual_motor_control::direction()) {
@@ -48,7 +60,10 @@ void updatePosition(unsigned long now) {
   const ads1115_i2c::Measurement sample = ads1115_i2c::measurement(now);
   int angle = 0;
   const bool calibrated = sample.valid &&
+                          now - sample.sampledAt <= ads1115_i2c::kMaximumSampleAgeMs &&
                           position_calibration::voltageToMillidegrees(sample.volts, sample.median, angle);
+  measuredAzimuth = calibrated ? angle : -1;
+  positionSampledAt = sample.sampledAt;
   const bool qualified = calibrated && position_calibration::feedbackQualified(sample.raw);
   // Keep the latest unfiltered endstop veto independent of the median.
   rotor.rawLowerLimit = sample.raw <= position_calibration::kLowerEndpointReferenceRaw;
@@ -84,28 +99,38 @@ void updateAutomaticOutput(unsigned long now) {
 
 void printPositionStatus(unsigned long now) {
   if (now - lastStatusAt < kStatusIntervalMs) return;
+  // The bounded status block fits in 1024 bytes. Skip logging instead of
+  // blocking ADC polling or UDP processing behind a full UART buffer.
+  if (Serial.availableForWrite() < 1024 + kSerialReserve) return;
   lastStatusAt = now;
-  const bool valid = rotor.positionValid(now);
-  const long deviation = valid ? static_cast<long>(rotor.target) - rotor.actual : 0;
+  const bool valid = feedbackValid(now);
+  const bool controlValid = rotor.positionValid(now);
+  const long deviation = valid ? static_cast<long>(rotor.target) - measuredAzimuth : 0;
   const unsigned long elapsed = manual_motor_control::elapsedMs(now);
   const unsigned long limit = manual_motor_control::lastMovementAutomatic()
                                   ? manual_motor_control::kMaximumAutomaticMoveMs
                                   : manual_motor_control::kMaximumMoveMs;
   Serial.println("========================================");
-  Serial.printf("Target azimuth : %.3f deg\n", rotor.target / 1000.0f);
-  if (valid) Serial.printf("Actual azimuth : %.3f deg\n", rotor.actual / 1000.0f);
-  else Serial.println("Actual azimuth : INVALID");
+  Serial.printf("Target Azimuth      : %.3f deg\n", rotor.target / 1000.0f);
+  if (valid) {
+    Serial.printf("Mechanical Azimuth  : %.3f deg\n", measuredAzimuth / 1000.0f);
+    Serial.printf("Geographic Azimuth  : %.3f deg\n", geographicAzimuth() / 1000.0f);
+  } else {
+    Serial.println("Mechanical Azimuth  : INVALID");
+    Serial.println("Geographic Azimuth  : INVALID");
+  }
+  Serial.printf("Position Valid      : %s\n", valid ? "YES" : "NO");
   if (valid) Serial.printf("Deviation      : %+.3f deg\n", deviation / 1000.0f);
   else Serial.println("Deviation      : INVALID");
   Serial.printf("Direction      : %s\n", directionName());
   Serial.printf("Movement time  : %lu / %lu ms (%s)\n", elapsed, limit,
                 manual_motor_control::lastMovementAutomatic() ? "AUTOMATIC" : "MANUAL");
   Serial.printf("Rotor Control  : %s\n",
-                rotor.faultLatched ? "FAULT" : valid ? "AVAILABLE" : "UNAVAILABLE (position)");
+                rotor.faultLatched ? "FAULT" : controlValid ? "AVAILABLE" : "UNAVAILABLE (position)");
   Serial.printf("Position       : %s; calibration ACCEPTED\n",
                 valid ? "MEASURED VALID" : "INVALID");
   Serial.printf("Automatic Positioning: %s\n",
-                valid && !rotor.faultLatched && position_calibration::kInputQualified
+                controlValid && !rotor.faultLatched && position_calibration::kInputQualified
                     ? "AVAILABLE" : "UNAVAILABLE (position or fault)");
   Serial.println("Electrical compatibility and analog protection: OPERATOR_CONFIRMATION CHECK");
   Serial.println("========================================");
@@ -115,12 +140,14 @@ bool matches(const char* command, size_t length) {
   return std::strlen(command) == length && std::memcmp(payload, command, length) == 0;
 }
 
-int replyPosition(sockaddr_in destination, unsigned long now) {
-  if (!rotor.positionValid(now)) return EINVAL;
+int replyPosition(sockaddr_in destination, unsigned long now, char* reply, size_t capacity) {
+  if (!feedbackValid(now)) return EINVAL;
   destination.sin_port = htons(kReplyPort);
-  const int tenths = (rotor.actual + 50) / 100;
-  char reply[16];
-  const int size = std::snprintf(reply, sizeof(reply), "AZ:%d.%d\r", tenths / 10, tenths % 10);
+  // Normalize again after rounding so 359.950..359.999 degrees never sends 360.0.
+  const int tenths = ((geographicAzimuth() + 50) / 100) % (virtual_rotor::kTurn / 100);
+  const int size = std::snprintf(reply, capacity, "AZ:%d.%d\r",
+                                 tenths / 10, tenths % 10);
+  if (size <= 0 || static_cast<size_t>(size) >= capacity) return EINVAL;
   const int sent = lwip_sendto(listener, reply, size, MSG_DONTWAIT,
                                reinterpret_cast<const sockaddr*>(&destination), sizeof(destination));
   return sent == size ? 0 : (sent < 0 ? errno : EIO);
@@ -149,7 +176,9 @@ void startListener(unsigned long now) {
     std::snprintf(status, sizeof(status), "FAILED (%s, errno %d)", step, error);
   }
   retryPending = listener < 0;
-  const size_t size = std::snprintf(
+  // Queue diagnostics independently of opening the socket. UART congestion
+  // must never prevent the Knob from obtaining stationary position feedback.
+  pending = std::snprintf(
       report, sizeof(report),
       "========================================\r\n"
       "PSTROTATOR UDP LISTENER\r\n"
@@ -157,7 +186,6 @@ void startListener(unsigned long now) {
       "Listening port : %u\r\nStatus         : %s\r\n"
       "Movement requires valid measured position\r\n"
       "========================================\r\n", kPort, status);
-  Serial.write(reinterpret_cast<const uint8_t*>(report), size);
 }
 
 void receivePacket(unsigned long now) {
@@ -233,14 +261,17 @@ void receivePacket(unsigned long now) {
   const char* command = nullptr;
   const char* targetSource = nullptr;
   const char* tx = "NOT REQUESTED";
+  char positionReply[16] = {};
   azimuth_control::Diagnostics diagnostics{};
   int error = 0;
   if (!truncated) {
     if (matches("<PST>AZ?</PST>", captured)) {
       command = "AZ?";
-      if (rotor.positionValid(now)) {
-        error = replyPosition(source, now);
+      if (feedbackValid(now)) {
+        error = replyPosition(source, now, positionReply, sizeof(positionReply));
         tx = error == 0 ? "OK" : "FAILED";
+        // The datagram already includes CR; replace it only in the log copy.
+        if (error == 0) positionReply[std::strlen(positionReply) - 1] = '\0';
       } else {
         const auto sample = ads1115_i2c::measurement(now);
         tx = sample.count && !sample.valid
@@ -266,9 +297,13 @@ void receivePacket(unsigned long now) {
     char actualText[32] = "INVALID";
     char requestedText[32] = "NOT REQUESTED";
     char txError[24] = {};
-    if (error != 0) std::snprintf(txError, sizeof(txError), " (errno %d)", error);
-    if (rotor.positionValid(now)) {
-      std::snprintf(actualText, sizeof(actualText), "%.3f deg", rotor.actual / 1000.0);
+    if (error != 0 || std::strcmp(tx, "OK") == 0) {
+      std::snprintf(txError, sizeof(txError), " (errno %d)", error);
+    }
+    char geographicText[32] = "INVALID";
+    if (feedbackValid(now)) {
+      std::snprintf(actualText, sizeof(actualText), "%.3f deg", measuredAzimuth / 1000.0);
+      std::snprintf(geographicText, sizeof(geographicText), "%.3f deg", geographicAzimuth() / 1000.0);
     }
     if (diagnostics.requestedTarget >= 0) {
       std::snprintf(requestedText, sizeof(requestedText), "%.3f deg",
@@ -281,7 +316,8 @@ void receivePacket(unsigned long now) {
                              "\r\nWS target        : %s%s%s"
                              "\r\nPosition source  : %s"
                              "\r\nPosition valid   : %s"
-                             "\r\nActual azimuth   : %s"
+                             "\r\nMechanical Azimuth: %s"
+                             "\r\nGeographic Azimuth: %s"
                              "\r\nTarget azimuth   : %.3f deg"
                              "\r\nDirection        : %s"
                              "\r\nAuthorization    : %s"
@@ -292,9 +328,9 @@ void receivePacket(unsigned long now) {
                                  ? (diagnostics.wsTargetValid ? "VALID" : "NONE") : "NOT USED",
                              targetSource ? "\r\nTarget source    : " : "",
                              targetSource ? targetSource : "",
-                             rotor.positionValid(now) ? "MEASURED" : "INVALID",
-                             rotor.positionValid(now) ? "YES" : "NO",
-                             actualText, rotor.target / 1000.0, directionName(),
+                             feedbackValid(now) ? "MEASURED" : "INVALID",
+                             feedbackValid(now) ? "YES" : "NO",
+                             actualText, geographicText, rotor.target / 1000.0, directionName(),
                              std::strcmp(command, "GO") == 0 ||
                              std::strcmp(command, "PARK") == 0 ? "ACCEPTED" : "NOT REQUIRED",
                              std::strcmp(command, "AZ?") == 0 ? "NOT REQUESTED" :
@@ -307,8 +343,8 @@ void receivePacket(unsigned long now) {
       std::snprintf(requestedText, sizeof(requestedText), "%.3f deg",
                     diagnostics.requestedTarget / 1000.0);
     }
-    if (rotor.positionValid(now)) {
-      std::snprintf(actualText, sizeof(actualText), "%.3f deg", rotor.actual / 1000.0);
+    if (feedbackValid(now)) {
+      std::snprintf(actualText, sizeof(actualText), "%.3f deg", measuredAzimuth / 1000.0);
     }
     const size_t room = sizeof(report) - pending - (sizeof(kFooter) - 1);
     if (room > 1) {
@@ -320,7 +356,7 @@ void receivePacket(unsigned long now) {
                                         "\r\nWS target        : %s"
                                         "\r\nPosition source  : %s"
                                         "\r\nPosition valid   : %s"
-                                        "\r\nActual azimuth   : %s"
+                                        "\r\nMechanical Azimuth: %s"
                                         "\r\nAuthorization    : %s"
                                         "\r\nMovement         : REJECTED",
                                         commandSource,
@@ -330,12 +366,22 @@ void receivePacket(unsigned long now) {
                                         diagnostics.wsTargetChecked
                                             ? (diagnostics.wsTargetValid ? "VALID" : "NONE")
                                             : "NOT CHECKED",
-                                        rotor.positionValid(now) ? "MEASURED" : "INVALID",
-                                        rotor.positionValid(now) ? "YES" : "NO",
+                                        feedbackValid(now) ? "MEASURED" : "INVALID",
+                                        feedbackValid(now) ? "YES" : "NO",
                                         actualText,
                                         std::strcmp(commandSource, "KNOB") == 0 ? "ACCEPTED" : "REJECTED");
       if (written > 0) pending += static_cast<size_t>(written) < room ? written : room - 1;
     }
+  }
+  // Log the successful datagram, rendering its terminating carriage return visibly.
+  const size_t txRoom = sizeof(report) - pending - (sizeof(kFooter) - 1);
+  if (txRoom > 1) {
+    const int written = std::strcmp(tx, "OK") == 0
+                            ? std::snprintf(report + pending, txRoom,
+                                            "\r\nPSTROTATOR TX       : %s<CR>", positionReply)
+                            : std::snprintf(report + pending, txRoom,
+                                            "\r\nPSTROTATOR TX       : NOT SENT");
+    if (written > 0) pending += static_cast<size_t>(written) < txRoom ? written : txRoom - 1;
   }
   std::memcpy(report + pending, kFooter, sizeof(kFooter) - 1);
   pending += sizeof(kFooter) - 1;
@@ -402,8 +448,8 @@ void pstrotator::update(unsigned long now) {
     return;
   }
   if (listener < 0) {
-    // Emit the start result immediately so a later IP change cannot leave a stale READY.
-    if ((!retryPending || now - lastAttempt >= kRetryMs) && Serial.availableForWrite() >= 512) {
+    // Socket readiness is independent of diagnostic output availability.
+    if (!retryPending || now - lastAttempt >= kRetryMs) {
       startListener(now);
     }
     return;
